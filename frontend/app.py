@@ -14,9 +14,23 @@ CHANGES IN v3.2:
 ─────────────────────────────────────────────────────────────────────────────
 """
 
+import sys
+import os
+
+# ── Streamlit Cloud path fix ──────────────────────────────────────────────────
+# Locally: `streamlit run frontend/app.py` is run from the project root, so all
+# imports (auth, backend, ai, utils...) resolve correctly.
+# On Streamlit Cloud: the working directory is frontend/, so sibling packages
+# like auth/, backend/, ai/ are not found.
+# This line adds the project root (one level up from frontend/) to sys.path,
+# making all imports work identically in both environments.
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+# ─────────────────────────────────────────────────────────────────────────────
+
 import streamlit as st
 import multiprocessing
-import os
 import time
 import re
 import html as _html
