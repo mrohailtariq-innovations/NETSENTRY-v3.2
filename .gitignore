@@ -1,0 +1,68 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# CyberShield v3.2 — .gitignore
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ══ SECRETS & CONFIGURATION ══════════════════════════════════════════════════
+# CRITICAL: Never commit secrets to version control.
+.env
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Legacy API key file (replaced by .env in v3.2)
+config/grok_api_key.txt
+config/*.txt
+config/*.key
+
+# ══ PYTHON ═══════════════════════════════════════════════════════════════════
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+.Python
+pip-wheel-metadata/
+*.pyc
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+.env.local
+.env.production
+
+# ══ PROJECT DATA (user-generated, should not be in repo) ════════════════════
+data/logs/*.txt
+data/reports/*.txt
+data/reports/*.pdf
+data/db/*.db
+data/db/*.sqlite
+data/db/*.sqlite3
+
+# ══ IDE & EDITOR ═════════════════════════════════════════════════════════════
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ══ STREAMLIT ════════════════════════════════════════════════════════════════
+.streamlit/secrets.toml
+
+# ══ TESTING & COVERAGE ═══════════════════════════════════════════════════════
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# ══ OS FILES ═════════════════════════════════════════════════════════════════
+.DS_Store
+Desktop.ini

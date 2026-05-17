@@ -1,0 +1,42 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# NetSentry v3.2 — Python Dependencies
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# INSTALLATION:
+#   python -m pip install -r requirements.txt --prefer-binary
+#
+# WHY --prefer-binary?
+#   Forces pip to always use pre-built binary wheels (.whl files) instead of
+#   compiling from source. This avoids needing a C compiler, build tools, or
+#   internet access to fetch build dependencies like meson-python.
+#
+# WHY >= instead of ==?
+#   Exact pins (==) force pip to use a specific version. If no pre-built wheel
+#   exists for that exact version on your Python version, pip tries to compile
+#   from source — which fails without build tools. Using >= allows pip to
+#   select the newest compatible wheel that is already pre-built for your system.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Core packet capture ───────────────────────────────────────────────────────
+scapy>=2.6.1
+
+# ── Web dashboard ─────────────────────────────────────────────────────────────
+streamlit>=1.43.2
+
+# ── Data handling ─────────────────────────────────────────────────────────────
+pandas>=2.0.0
+
+# ── System monitoring ─────────────────────────────────────────────────────────
+psutil>=6.1.1
+
+# ── Authentication (password hashing) ────────────────────────────────────────
+bcrypt>=4.2.1
+
+# ── PDF report generation ─────────────────────────────────────────────────────
+reportlab>=4.2.5
+
+# ── HTTP requests (AI API calls) ──────────────────────────────────────────────
+requests>=2.32.3
+
+# ── Environment variable management (.env file support) ───────────────────────
+python-dotenv>=1.0.1
