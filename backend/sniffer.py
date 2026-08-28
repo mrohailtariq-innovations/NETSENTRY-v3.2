@@ -1,78 +1,71 @@
-"""
-backend/sniffer.py — Packet capture with IP filtering & full error handling
-"""
+"""Real-time packet capture worker for NetSentry."""
+from __future__ import annotations
+
+import threading
 from scapy.all import sniff, IP, TCP, UDP, ICMP
-from utils.logger import log_packet, log_session_start, log_session_end
-from detection.detector import analyze_threats
+
+from detection.detector import analyze_threats, reset_state
+from realtime.events import NetworkEvent, max_severity
+from realtime.event_store import record_event, init_realtime_schema
 from utils.network_check import is_network_available, get_network_summary
 from utils.input_validator import build_safe_bpf_filter
 
 
-def packet_callback(packet):
-    if packet.haslayer(IP):
-        src_ip = packet[IP].src
-        dst_ip = packet[IP].dst
-        length = len(packet)
-        if packet.haslayer(TCP):
-            proto = "TCP"
-            dport = packet[TCP].dport
-        elif packet.haslayer(UDP):
-            proto = "UDP"
-            dport = packet[UDP].dport
-        elif packet.haslayer(ICMP):
-            proto = "ICMP"
-            dport = 0
-        else:
-            proto = "OTHER"
-            dport = 0
-
-        alert = analyze_threats(packet)
-        if alert:
-            print(f"\033[1;31m{alert}\033[0m")
-            log_packet(alert)
-        else:
-            msg = f"{proto}: {src_ip} -> {dst_ip} | Port:{dport} | Size:{length}B"
-            print(f"[+] {msg}")
-            log_packet(msg)
-
-
-def start_sniffing(filter_choice: str = "5", target_ip: str = ""):
-    """
-    Start packet capture.
-    filter_choice: protocol selector
-    target_ip    : validated public IP to filter by (empty = capture all)
-    """
-    if not is_network_available():
-        msg = "[ERROR] No network interface available."
-        print(msg)
-        log_packet(msg)
-        return
-
-    net = get_network_summary()
-    log_session_start()
-    log_packet(
-        f"[INFO] Sniffing started | Interface: {net['primary_iface']} "
-        f"| IP: {net['primary_ip']} | Target filter: {target_ip or 'ALL'}"
+def _packet_event(packet, session_id: int) -> NetworkEvent | None:
+    if not packet.haslayer(IP):
+        return None
+    src_ip, dst_ip = packet[IP].src, packet[IP].dst
+    src_port = dst_port = None
+    tcp_flags = ""
+    if packet.haslayer(TCP):
+        protocol = "TCP"; src_port = int(packet[TCP].sport); dst_port = int(packet[TCP].dport); tcp_flags = str(packet[TCP].flags)
+    elif packet.haslayer(UDP):
+        protocol = "UDP"; src_port = int(packet[UDP].sport); dst_port = int(packet[UDP].dport)
+    elif packet.haslayer(ICMP):
+        protocol = "ICMP"
+    else:
+        protocol = "OTHER"
+    findings = analyze_threats(packet)
+    highest = max_severity([finding.severity for finding in findings])
+    message = findings[0].message if findings else f"{protocol}: {src_ip} -> {dst_ip}"
+    event = NetworkEvent(
+        session_id=session_id, src_ip=src_ip, dst_ip=dst_ip, protocol=protocol,
+        packet_length=len(packet), src_port=src_port, dst_port=dst_port,
+        tcp_flags=tcp_flags, event_type="detection" if findings else "packet",
+        severity=highest, rule_id=",".join(f.rule_id for f in findings),
+        confidence=max([f.confidence for f in findings] or [0.0]), message=message,
+        metadata={"finding_count": len(findings), "findings": [f.evidence for f in findings]},
     )
+    record_event(event, findings)
+    return event
 
-    # Build safe BPF filter from validated inputs
+
+def start_sniffing(filter_choice: str = "5", target_ip: str = "", session_id: int = 0,
+                   stop_event=None, interface: str | None = None) -> None:
+    """Run capture until stopped or the host loses its active network."""
+    init_realtime_schema(); reset_state()
+    if not is_network_available():
+        return
+    net = get_network_summary()
+    iface = interface or net.get("primary_iface")
     bpf_filter = build_safe_bpf_filter(filter_choice, target_ip)
-    print(f"[*] Capture started | Filter: '{bpf_filter or 'ALL'}' | Iface: {net['primary_iface']}")
+    local_stop = stop_event or threading.Event()
+
+    def callback(packet):
+        try:
+            _packet_event(packet, session_id)
+        except Exception:
+            # A malformed packet must never terminate the capture worker.
+            return
+
+    def should_stop(_packet) -> bool:
+        return local_stop.is_set()
 
     try:
-        sniff(filter=bpf_filter, prn=packet_callback, store=False)
-    except PermissionError:
-        msg = "[ERROR] Permission denied. Run as Administrator/root."
-        print(msg)
-        log_packet(msg)
-    except OSError as e:
-        msg = f"[ERROR] Network error: {e}"
-        print(msg)
-        log_packet(msg)
-    except Exception as e:
-        msg = f"[ERROR] Unexpected error: {e}"
-        print(msg)
-        log_packet(msg)
-    finally:
-        log_session_end()
-        print("[*] Sniffing session ended.")
+        sniff(filter=bpf_filter or None, iface=iface, prn=callback, store=False,
+              stop_filter=should_stop, timeout=1)
+        while not local_stop.is_set() and is_network_available():
+            sniff(filter=bpf_filter or None, iface=iface, prn=callback, store=False,
+                  stop_filter=should_stop, timeout=1)
+    except (PermissionError, OSError):
+        return

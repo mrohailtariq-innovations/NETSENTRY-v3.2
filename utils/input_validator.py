@@ -118,6 +118,22 @@ def _get_range_name(cidr: str) -> str:
     return names.get(cidr, "Reserved")
 
 
+def validate_capture_scope(scope_input: str, allow_empty: bool = True) -> tuple[bool, str, str]:
+    """Validate a host/CIDR capture scope; private ranges are allowed only by explicit scope."""
+    scope = (scope_input or "").strip()
+    if not scope and allow_empty:
+        return True, "", ""
+    if len(scope) > 43 or not re.match(r'^[0-9./]+$', scope):
+        return False, "", "Use an IPv4 address or CIDR range such as 192.168.1.0/24."
+    try:
+        if "/" in scope:
+            value = ipaddress.IPv4Network(scope, strict=False)
+            return True, str(value), ""
+        return True, str(ipaddress.IPv4Address(scope)), ""
+    except ValueError:
+        return False, "", "Invalid IPv4 address or CIDR range."
+
+
 def build_safe_bpf_filter(protocol: str, target_ip: str = "") -> str:
     """
     Builds a safe BPF filter string for Scapy.
@@ -144,17 +160,17 @@ def build_safe_bpf_filter(protocol: str, target_ip: str = "") -> str:
 
     proto_filter = ALLOWED_PROTOCOLS.get(protocol, "")
 
-    # If IP provided, add host filter
-    # IP is already validated by validate_ip_address() before reaching here
+    # Scope is already validated before reaching this function. Re-validate here
+    # as defense in depth, then construct only kernel-safe primitives.
+    host_filter = ""
     if target_ip:
-        # Double-check it's still a valid IP (defense in depth)
         try:
-            ipaddress.IPv4Address(target_ip)
-            host_filter = f"host {target_ip}"
+            if "/" in target_ip:
+                host_filter = f"net {ipaddress.IPv4Network(target_ip, strict=False)}"
+            else:
+                host_filter = f"host {ipaddress.IPv4Address(target_ip)}"
         except ValueError:
             host_filter = ""
-    else:
-        host_filter = ""
 
     # Combine filters safely
     if proto_filter and host_filter:

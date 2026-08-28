@@ -36,6 +36,10 @@ import re
 import html as _html
 import pandas as pd
 from collections import Counter
+try:
+    from streamlit_autorefresh import st_autorefresh
+except ImportError:
+    st_autorefresh = None
 
 from auth.database      import init_database, log_sniff_session, end_sniff_session
 from auth.auth_manager  import register_user, login_user
@@ -43,7 +47,8 @@ from backend.sniffer    import start_sniffing
 from reporting.report_generator import generate_text_report
 from utils.logger       import get_session_packets
 from utils.network_check import is_network_available, get_network_summary
-from utils.input_validator import validate_ip_address, sanitize_text_input
+from utils.input_validator import validate_ip_address, validate_capture_scope, sanitize_text_input
+from realtime.event_store import fetch_events, fetch_incidents, session_metrics, update_incident_status
 
 # ── Initialise DB on every startup ────────────────────────────────────────────
 init_database()
@@ -317,8 +322,11 @@ def _init():
         "user":             None,
         "page":             "login",    # login | register | dashboard
         "sniffer_process":  None,
+        "stop_event":       None,
         "sniff_session_id": None,
         "target_ip":        "",
+        "capture_scope":    "",
+        "interface":        "",
         "proto_choice":     "5",
         "login_attempts":   0,
         "last_pdf_path":    "",
@@ -567,6 +575,8 @@ def show_dashboard():
     net         = get_network_summary()
     net_ok      = net["available"]
     is_sniffing = _is_running()
+    if is_sniffing and st_autorefresh:
+        st_autorefresh(interval=1000, key="netsentry_realtime_refresh")
 
     # ── System status indicator ───────────────────────────────────────────────
     if not net_ok:
@@ -655,82 +665,49 @@ def show_dashboard():
     ctrl_cols = st.columns([2, 1, 1, 1])
 
     with ctrl_cols[0]:
-        # ── IP Input — REQUIRED field ─────────────────────────────────────────
-        ip_input = st.text_input(
-            "TARGET IP  ★ REQUIRED — public IP address to monitor",
-            placeholder="e.g. 8.8.8.8  |  Enter a valid public IP to start monitoring",
+        scope_input = st.text_input(
+            "CAPTURE SCOPE  [optional host or CIDR]",
+            placeholder="e.g. 192.168.1.0/24, 8.8.8.8, or blank for interface traffic",
             key="ip_field",
-            value=st.session_state.target_ip,
+            value=st.session_state.capture_scope or st.session_state.target_ip,
         )
-
-        # Live validation feedback as user types
-        ip_error = ""
-        clean_ip = ""
-        if ip_input and ip_input.strip():
-            valid, clean_ip, ip_error = validate_ip_address(ip_input)
-            if valid:
-                st.markdown(f"""
-                <div style="font-family:{c['font_mono']};font-size:10px;
-                            color:{c['accent']};margin-top:-10px;">
-                    &#10003; Valid public IP: {clean_ip}
-                </div>
-                """.strip(), unsafe_allow_html=True)
-            else:
-                st.markdown(f"""
-                <div style="font-family:{c['font_mono']};font-size:10px;
-                            color:{c['red']};margin-top:-10px;">
-                    &#9888; {ip_error}
-                </div>
-                """.strip(), unsafe_allow_html=True)
-                clean_ip = ""
+        scope_ok, clean_scope, scope_error = validate_capture_scope(scope_input)
+        if scope_ok:
+            st.caption("✓ Authorized scope: " + (clean_scope or "all traffic on selected interface"))
+        elif scope_input:
+            st.error(scope_error)
 
     with ctrl_cols[1]:
         proto = st.selectbox(
-            "PROTOCOL FILTER",
-            options=["5", "1", "2", "3", "4"],
-            format_func=lambda x: {
-                "5": "ALL", "1": "TCP", "2": "UDP", "3": "ICMP", "4": "HTTP/S"
-            }[x],
+            "PROTOCOL FILTER", options=["5", "1", "2", "3", "4"],
+            format_func=lambda x: {"5": "ALL", "1": "TCP", "2": "UDP", "3": "ICMP", "4": "HTTP/S"}[x],
             key="proto_select",
         )
 
     with ctrl_cols[2]:
-        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+        interfaces = get_network_summary().get("interfaces", [])
+        iface_options = interfaces or ["auto"]
+        selected_iface = st.selectbox("INTERFACE", iface_options, key="iface_select")
 
         if st.button("▶ START", key="btn_start"):
             if not net_ok:
-                # No network at all
                 st.error("NO NETWORK — Connect to a network first.")
-
             elif is_sniffing:
-                # Already running
                 st.warning("Sniffer is already running. Stop it first.")
-
-            elif not ip_input or not ip_input.strip():
-                # ── BUG FIX: IP is now REQUIRED ──────────────────────────────
-                # Previously: empty IP fell through to else and started sniffing.
-                # Now: explicit guard forces user to enter a target IP.
-                st.error("⚠ Please enter a target IP address before starting.")
-
-            elif not clean_ip:
-                # IP typed but failed validation
-                st.error("⚠ Fix the IP address error before starting.")
-
+            elif not scope_ok:
+                st.error("Fix the capture scope before starting.")
             else:
-                # ── All checks passed — safe to start ────────────────────────
-                st.session_state.target_ip    = clean_ip
+                st.session_state.target_ip = clean_scope
+                st.session_state.capture_scope = clean_scope
+                st.session_state.interface = "" if selected_iface == "auto" else selected_iface
                 st.session_state.proto_choice = proto
-
-                session_id = log_sniff_session(
-                    user_id      = user["id"],
-                    target_ip    = clean_ip,
-                    filter_proto = proto,
-                )
+                session_id = log_sniff_session(user_id=user["id"], target_ip=clean_scope, filter_proto=proto)
                 st.session_state.sniff_session_id = session_id
-
+                stop_event = multiprocessing.Event()
+                st.session_state.stop_event = stop_event
                 p = multiprocessing.Process(
                     target=start_sniffing,
-                    args=(proto, clean_ip),
+                    args=(proto, clean_scope, session_id, stop_event, st.session_state.interface or None),
                     daemon=True,
                 )
                 p.start()
@@ -742,17 +719,15 @@ def show_dashboard():
 
         if st.button("■ STOP", key="btn_stop"):
             if st.session_state.sniffer_process:
-                st.session_state.sniffer_process.terminate()
+                if st.session_state.stop_event:
+                    st.session_state.stop_event.set()
+                st.session_state.sniffer_process.join(timeout=3)
+                if st.session_state.sniffer_process.is_alive():
+                    st.session_state.sniffer_process.terminate()
                 st.session_state.sniffer_process = None
-
-                lines = get_session_packets()
-                pdata = _parse_packets(lines)
                 if st.session_state.sniff_session_id:
-                    end_sniff_session(
-                        session_id   = st.session_state.sniff_session_id,
-                        packet_count = pdata["total"],
-                        alert_count  = len(pdata["alerts"]),
-                    )
+                    metrics = session_metrics(st.session_state.sniff_session_id)
+                    end_sniff_session(st.session_state.sniff_session_id, metrics["packets"], metrics["incidents"])
                 generate_text_report()
                 st.rerun()
             else:
@@ -765,94 +740,53 @@ def show_dashboard():
     #  LIVE DATA AREA
     # ════════════════════════════════════════════════════════════════════════
 
-    session_lines = get_session_packets()
-    data          = _parse_packets(session_lines)
-
-    # ── Stat bar ──────────────────────────────────────────────────────────────
-    alert_col = c["red"] if len(data["alerts"]) > 0 else c["accent"]
-    target_display = st.session_state.target_ip or "—"
+    session_id = st.session_state.get("sniff_session_id") or 0
+    events = fetch_events(session_id, limit=250) if session_id else []
+    incidents = fetch_incidents(session_id, limit=100) if session_id else []
+    metrics = session_metrics(session_id) if session_id else {"packets": 0, "bytes": 0, "protocols": {}, "sources": {}, "incidents": 0, "open_incidents": 0, "severity": {}}
+    data = {"total": metrics["packets"], "alerts": [item["message"] for item in incidents], "proto_counts": Counter(metrics["protocols"]), "src_ips": Counter(metrics["sources"]), "rows": events[-25:]}
+    alert_col = c["red"] if metrics["open_incidents"] else c["accent"]
+    target_display = st.session_state.capture_scope or "ALL INTERFACE TRAFFIC"
 
     st.markdown(f"""
-    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px;">
-        <div style="background:{c['bg_panel']};border:1px solid {c['accent_18']};
-                    border-radius:6px;padding:10px;text-align:center;">
-            <div style="font-family:{c['font_heading']};font-size:22px;
-                        font-weight:700;color:{c['accent']};">{data['total']}</div>
-            <div style="font-family:{c['font_mono']};font-size:8px;
-                        color:{c['text_dim']};letter-spacing:2px;">PACKETS</div>
-        </div>
-        <div style="background:{c['bg_panel']};border:1px solid {c['red_18']};
-                    border-radius:6px;padding:10px;text-align:center;">
-            <div style="font-family:{c['font_heading']};font-size:22px;
-                        font-weight:700;color:{alert_col};">{len(data['alerts'])}</div>
-            <div style="font-family:{c['font_mono']};font-size:8px;
-                        color:{c['alerts_dim']};letter-spacing:2px;">ALERTS</div>
-        </div>
-        <div style="background:{c['bg_panel']};border:1px solid {c['accent3_18']};
-                    border-radius:6px;padding:10px;text-align:center;">
-            <div style="font-family:{c['font_heading']};font-size:22px;
-                        font-weight:700;color:{c['accent3']};">{len(data['src_ips'])}</div>
-            <div style="font-family:{c['font_mono']};font-size:8px;
-                        color:{c['text_dimmer']};letter-spacing:2px;">HOSTS</div>
-        </div>
-        <div style="background:{c['bg_panel']};border:1px solid {c['accent2_18']};
-                    border-radius:6px;padding:10px;text-align:center;">
-            <div style="font-family:{c['font_heading']};font-size:13px;
-                        font-weight:700;color:{c['accent2']};">{target_display}</div>
-            <div style="font-family:{c['font_mono']};font-size:8px;
-                        color:{c['text_label']};letter-spacing:2px;">TARGET IP</div>
-        </div>
+    <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:14px;">
+      <div class="metric"><b style="color:{c['accent']};font-size:22px;">{metrics['packets']}</b><small>PACKETS</small></div>
+      <div class="metric"><b style="color:{alert_col};font-size:22px;">{metrics['open_incidents']}</b><small>OPEN INCIDENTS</small></div>
+      <div class="metric"><b style="color:{c['accent3']};font-size:22px;">{len(metrics['sources'])}</b><small>TOP HOSTS</small></div>
+      <div class="metric"><b style="color:{c['accent2']};font-size:16px;">{metrics['bytes']}</b><small>BYTES</small></div>
+      <div class="metric"><b style="color:{c['accent2']};font-size:12px;">{target_display}</b><small>SCOPE</small></div>
     </div>
     """.strip(), unsafe_allow_html=True)
 
-    # ── Live table placeholder ─────────────────────────────────────────────────
-    table_ph = st.empty()
+    st.markdown(f'<span style="color:{c["accent2"]};font-family:{c["font_mono"]};font-size:11px;letter-spacing:2px;">RECENT REAL-TIME EVENTS</span>', unsafe_allow_html=True)
+    if events:
+        event_rows = [{"TIME": e["timestamp"].replace("T", " ")[:19], "TYPE": e["event_type"].upper(), "PROTO": e["protocol"], "SOURCE": e["src_ip"], "DESTINATION": e["dst_ip"], "SEVERITY": e["severity"].upper(), "DETAIL": e["message"]} for e in reversed(events[-25:])]
+        st.dataframe(pd.DataFrame(event_rows), use_container_width=True, hide_index=True)
+    else:
+        st.info("Realtime sensor is ready. Start capture to receive structured events.")
 
-    # ── Protocol + IP panels ──────────────────────────────────────────────────
     p1, p2 = st.columns(2)
-
     with p1:
-        st.markdown(
-            f'<span style="color:{c["accent2"]};font-family:{c["font_mono"]};'
-            f'font-size:11px;letter-spacing:2px;">TOP SOURCE IPs</span>',
-            unsafe_allow_html=True,
-        )
-        if data["src_ips"]:
-            max_c = max(data["src_ips"].values())
-            for ip_addr, cnt in data["src_ips"].most_common(5):
-                st.markdown(f"`{ip_addr}`")
-                st.progress(int(cnt * 100 / max_c), text=f"{cnt} packets")
-        else:
-            st.caption("Awaiting capture…")
-
+        st.markdown("**TOP SOURCE HOSTS**")
+        for ip_addr, cnt in metrics["sources"].items():
+            st.write(f"`{ip_addr}` — {cnt} packets")
     with p2:
-        st.markdown(
-            f'<span style="color:{c["accent2"]};font-family:{c["font_mono"]};'
-            f'font-size:11px;letter-spacing:2px;">PROTOCOL BREAKDOWN</span>',
-            unsafe_allow_html=True,
-        )
-        if data["proto_counts"]:
-            total_p = sum(data["proto_counts"].values())
-            icons   = {"TCP": "🔵", "UDP": "🟢", "ICMP": "🟠", "OTHER": "🟣"}
-            for proto_name in ["TCP", "UDP", "ICMP", "OTHER"]:
-                cnt = data["proto_counts"].get(proto_name, 0)
-                pct = int(cnt * 100 / total_p) if total_p else 0
-                st.markdown(f"{icons.get(proto_name, '⚪')} **{proto_name}**")
-                st.progress(pct, text=f"{pct}%")
-        else:
-            st.caption("Awaiting capture…")
+        st.markdown("**PROTOCOL BREAKDOWN**")
+        st.bar_chart(pd.DataFrame({"packets": metrics["protocols"]}))
 
-    # ── Live Alerts Banner (always shows if current session has alerts) ──────────
-    if data["alerts"]:
+    if incidents:
         st.markdown("---")
-        st.markdown(
-            f'<span style="font-family:{c["font_mono"]};font-size:11px;'
-            f'color:{c["red"]};letter-spacing:2px;">'
-            f'⚠ SECURITY ALERTS DETECTED — {len(data["alerts"])} total</span>',
-            unsafe_allow_html=True,
-        )
-        for a in data["alerts"][-5:]:
-            st.error(a)
+        st.markdown(f'**INCIDENT CENTER — {len(incidents)} correlated incidents**')
+        for incident in incidents[:20]:
+            sev = incident["severity"].upper()
+            label = f"[{sev}] {incident['rule_id']} · {incident['src_ip']} → {incident['dst_ip']} · {incident['occurrence_count']} occurrence(s)"
+            with st.expander(label, expanded=incident["status"] == "open"):
+                st.write(incident["message"])
+                st.caption(f"First seen: {incident['first_seen']} | Last seen: {incident['last_seen']} | Status: {incident['status']}")
+                status = st.selectbox("STATUS", ["open", "acknowledged", "resolved", "suppressed"], index=["open", "acknowledged", "resolved", "suppressed"].index(incident["status"]), key=f"status_{incident['id']}")
+                if st.button("UPDATE INCIDENT", key=f"update_{incident['id']}"):
+                    update_incident_status(incident["id"], status, user.get("id"))
+                    st.rerun()
 
     # ════════════════════════════════════════════════════════════════════════════
     #  AI THREAT REPORT GENERATOR  — always visible, results persist via session
@@ -1119,46 +1053,10 @@ def show_dashboard():
     #  LIVE REFRESH LOOP
     # ════════════════════════════════════════════════════════════════════════
 
-    while is_sniffing:
-        session_lines = get_session_packets()
-        data          = _parse_packets(session_lines)
-
-        if data["rows"]:
-            df = pd.DataFrame(data["rows"])
-            with table_ph.container():
-                st.table(df)
-        else:
-            with table_ph.container():
-                st.info("⚡ Sniffer active — waiting for first packet from target IP…")
-
-        # Mid-session disconnect
-        if not is_network_available():
-            if st.session_state.sniffer_process:
-                st.session_state.sniffer_process.terminate()
-                st.session_state.sniffer_process = None
-            with table_ph.container():
-                st.error("⚠ NETWORK DISCONNECTED — Capture stopped automatically.")
-            break
-
-        if not _is_running():
-            break
-
-        time.sleep(1)
-
-    # ── Static view when not running ─────────────────────────────────────────
-    if not _is_running():
-        if session_lines and data["rows"]:
-            df = pd.DataFrame(data["rows"])
-            with table_ph.container():
-                st.markdown(
-                    f'<span style="color:{c["text_dimmer"]};font-size:11px;'
-                    f'font-family:{c["font_mono"]};">Last session data — sniffer stopped</span>',
-                    unsafe_allow_html=True,
-                )
-                st.table(df)
-        else:
-            with table_ph.container():
-                st.info("Enter a target IP above and press ▶ START to begin monitoring.")
+    if is_sniffing:
+        st.caption("LIVE SENSOR ACTIVE — structured events refresh every second")
+    elif not events:
+        st.caption("Start a capture to populate the realtime event stream.")
 
 
 # ══════════════════════════════════════════════════════════════════════════════

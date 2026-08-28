@@ -14,13 +14,13 @@ The application is designed for Windows-based deployment and includes an AI prov
 - Secure Streamlit-based network monitoring dashboard
 - User registration and login with bcrypt-hashed passwords
 - SQLite-backed audit trail for sniffing sessions and authentication
-- Targeted packet capture by public IP with protocol filtering
+- Targeted packet capture by authorized host/CIDR scope with protocol and interface filtering
 - Real-time threat detection for port scans, suspicious ports, ICMP floods, and known attack vectors
 - AI-driven threat analysis and offline fallback analysis
 - Formal PDF report generation from AI analysis results
 - Custom light/dark theme and polished dashboard experience
 - Safe IP validation and BPF filter construction
-- Session-aware capture stop/start workflow with report summaries
+- Session-aware capture stop/start workflow with structured events, incident correlation, live metrics, and report summaries
 
 ## Tech Stack
 
@@ -146,6 +146,8 @@ This module builds a secure prompt, sends alerts to the configured AI endpoint, 
   - `users` — registered accounts and authentication metadata
   - `sessions` — session tokens and expiration tracking
   - `sniff_sessions` — packet capture audit records
+  - `network_events` — normalized realtime packet and detection events
+  - `incidents` — correlated alerts with severity, status, and occurrence counts
 
 Logs and report files:
 
@@ -182,6 +184,19 @@ python -m streamlit run frontend/app.py --server.headless false
 ## Screenshots Section Placeholder
 
 > Add dashboard screenshots here once available.
+
+## Realtime Upgrade in v3.3
+
+NetSentry now includes a structured realtime event pipeline. Scapy capture events are normalized and persisted to SQLite in WAL mode, while detections are correlated into durable incidents with severity, confidence, occurrence counts, and analyst status values (`open`, `acknowledged`, `resolved`, and `suppressed`). The dashboard refreshes non-blockingly every second and exposes recent events, realtime metrics, top source hosts, protocol charts, and incident controls.
+
+Capture now supports an optional authorized IPv4 host or CIDR scope, explicit interface selection, and graceful shutdown through a multiprocessing stop event. Detection state uses bounded rolling windows and cooldowns for suspicious ports, TCP port scans, SYN bursts, and ICMP floods. The original text log and report paths remain available for backward compatibility.
+
+Run the validation suite with:
+
+```bash
+python -m compileall -q ai auth backend detection filters frontend realtime reporting utils tests
+python -m unittest discover -s tests -v
+```
 
 ## Future Improvements
 

@@ -96,6 +96,10 @@ def init_database():
         )
     """)
 
+    # Realtime event and incident tables are initialized separately to keep the
+    # authentication schema backward-compatible.
+    from realtime.event_store import init_realtime_schema
+    init_realtime_schema()
     conn.commit()
     conn.close()
 
@@ -228,7 +232,7 @@ def is_account_locked(username: str) -> tuple[bool, str]:
     return False, ""
 
 
-def log_sniff_session(user_id: int, target_ip: str, filter_proto: str) -> int:
+def log_sniff_session(user_id: int, target_ip: str, filter_proto: str, interface: str = "", scope: str = "") -> int:
     """Creates a sniff session audit log. Returns session ID."""
     conn = get_connection()
     now  = datetime.now(timezone.utc).isoformat()
