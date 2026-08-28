@@ -1,11 +1,11 @@
-# NetSentry v3.2
+# NetSentry v3.3 — Realtime Network Intelligence Platform
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-powered-orange)](https://streamlit.io/)
 
 ## Project Description
 
-NetSentry v3.2 is a local network intelligence dashboard built with Streamlit. It provides secure user authentication, packet sniffing over a targeted public IP address, real-time threat detection, AI-assisted threat analysis, and formal PDF report generation.
+NetSentry v3.3 is a local network intelligence dashboard built with Streamlit. It provides secure user authentication, realtime packet capture, structured event persistence, rolling-window threat detection, correlated incident handling, AI-assisted threat analysis, and formal PDF report generation.
 
 The application is designed for Windows-based deployment and includes an AI provider integration layer to analyze detected alerts using OpenAI-compatible endpoints such as OpenRouter.
 
@@ -53,7 +53,7 @@ The application is designed for Windows-based deployment and includes an AI prov
 
 ## Installation Guide
 
-1. Clone or download the repository.
+1. Download the latest release archive from the [GitHub Releases page](https://github.com/mrohailtariq-innovations/NETSENTRY-v3.2/releases/latest), or clone the repository.
 2. Create and activate a Python virtual environment:
 
 ```bash
@@ -99,6 +99,21 @@ Example values are provided in `.env.example`.
 
 ## Usage Instructions
 
+### Windows quick start
+
+Extract the release ZIP, right-click `run_windows.bat`, choose **Run as administrator**, and allow the first-run dependency installation. The launcher creates a local virtual environment and starts the realtime dashboard automatically. You can also run `install_windows.bat` first, then launch the application.
+
+### Linux/macOS quick start
+
+Extract the release ZIP, open a terminal in the folder, make the launcher executable, and start it:
+
+```bash
+chmod +x start_netsentry.sh
+sudo ./start_netsentry.sh
+```
+
+Packet capture requires elevated privileges. Use only on networks and systems you are authorized to monitor.
+
 ### Windows
 
 1. Run the launcher as Administrator:
@@ -109,7 +124,7 @@ run_windows.bat
 
 2. The Streamlit dashboard will open in your browser.
 3. Register a new account or sign in with existing credentials.
-4. Enter a valid public IP address in the target field.
+4. Choose a network interface and enter an optional authorized IPv4 host or CIDR scope.
 5. Choose a protocol filter and press `START`.
 6. Review packet capture, alerts, and threat summaries.
 7. Generate AI analysis and download a PDF report.
@@ -176,7 +191,7 @@ python -m streamlit run frontend/app.py --server.headless false
 - Do not commit `.env` or API keys to version control
 - `.env.example` is provided as a safe template
 - Packet capture requires administrator/root privileges
-- IP validation blocks private, reserved, and local address ranges
+- Capture scopes are validated as IPv4 hosts or CIDR ranges; private/LAN scopes are supported for authorized defensive monitoring
 - BPF filters are built from validated protocol and IP selections only
 - All database queries use parameterized SQL to prevent injection
 - AI keys are loaded from environment variables only
